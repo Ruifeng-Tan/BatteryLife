@@ -231,7 +231,7 @@ class Dataset_original(Dataset):
         self.KDE_samples = copy.deepcopy(self.total_labels) if flag == 'train' else []
 
         self.weights = self.get_loss_weight()
-        if np.any(np.isnan(self.total_charge_discharge_curves)):
+        if any(np.isnan(curve).any() for curve in self.total_charge_discharge_curves):
             raise Exception('Nan in the data')
         if np.any(np.isnan(self.unique_labels)):
             raise Exception('Nan in the labels')
@@ -440,7 +440,7 @@ class Dataset_original(Dataset):
         data, eol = self.read_cell_data_according_to_prefix(file_name)
         if eol is None:
             # This battery has not reached the end of life
-            return None, None, None, None, None
+            return None, None, None, None, None, None
         cell_name = file_name.split('.pkl')[0]
         
         if file_name.startswith('RWTH'):
