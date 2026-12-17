@@ -1,0 +1,117 @@
+"""Evaluate the trace baselines with BatteryLife's processed data and splits."""
+
+import argparse
+from types import SimpleNamespace
+
+import numpy as np
+
+from data_provider.data_loader import Dataset_original
+from models.TraceBlend import apply_blends, fit_blends
+from models.TraceKernel import TRACE_NAMES, TREE_NAMES, trace_predictions, tree_predictions
+
+
+SEEDS = (42, 2021, 2024)
+DATASETS = ("CALB", "NAion", "ZN-coin", "MIX_large")
+
+
+def unpack(dataset):
+    """Keep a single copy of each curve and check the loader's actual prefix masks."""
+    masks = np.asarray(dataset.total_curve_attn_masks)
+    starts = np.flatnonzero(masks.sum(axis=1) == 1)
+    lengths = np.diff(np.append(starts, len(masks)))
+    life = np.asarray(dataset.unique_labels, dtype=float)
+    if len(starts) != len(life) or not len(starts) or starts[0] != 0:
+        raise ValueError("Expected one sequence of prefixes per eligible cell")
+    expected = np.tri(masks.shape[1])
+    for start, n in zip(starts, lengths):
+        if not np.array_equal(masks[start:start+n], expected[:n]):
+            raise ValueError("Expected consecutive prefixes starting at cycle one")
+    curves = np.stack([dataset.total_charge_discharge_curves[i] for i in starts])
+    return curves.astype(np.float32), life, lengths
+
+
+def load_split(root, name, seed):
+    dataset = name if name == "MIX_large" or seed == 2021 else f"{name}{seed}"
+    args = SimpleNamespace(root_path=root, dataset=dataset, seq_len=1,
+                           charge_discharge_length=300, early_cycle_threshold=100,
+                           weighted_loss=False)
+    train = Dataset_original(args, flag="train")
+    files = train.train_files + train.val_files + train.test_files
+    if len(set(files)) != len(files):
+        raise ValueError(f"Duplicated cell ID in {dataset}")
+    return args, unpack(train), dict(label_scaler=train.return_label_scaler(),
+                                    life_class_scaler=train.return_life_class_scaler())
+
+
+def forecast(split, part, seed, ensemble):
+    args, (train, labels, lengths), scalers = split
+    query, truth, observed = unpack(Dataset_original(args, flag=part, **scalers))
+    pred = trace_predictions(train, labels, lengths, query)
+    if ensemble:
+        trees = tree_predictions(train, labels, lengths, query, seed)
+        pred = np.concatenate([pred, trees], axis=2)
+    k = np.broadcast_to(np.arange(1, query.shape[1] + 1), query.shape[:2])
+    keep = k <= observed[:, None]
+    return pred[keep], np.repeat(truth, observed), k[keep]
+
+
+def metrics(pred, truth):
+    error = np.abs(pred - truth) / truth
+    return np.array([error.mean(), (error <= 0.15).mean()])
+
+
+def summarize(blocks, names, weights):
+    scores = {}
+    for seed, (pred, truth, k) in blocks.items():
+        methods = dict(zip(names, pred.T))
+        for scope, plans in weights.items():
+            blends = apply_blends(pred, k, plans[seed])
+            methods.update({f"{name}-{scope}": value for name, value in blends.items()})
+        for model, values in methods.items():
+            score = metrics(values, truth)
+            print(f"{seed} {model:18s} {len(k):6d}  {score[0]:.6f}  {score[1]:.6f}")
+            scores.setdefault(model, []).append(score)
+    for model, values in scores.items():
+        mean, sd = np.mean(values, axis=0), np.std(values, axis=0)
+        print(f"Mean {model:18s}  {mean[0]:.6f} +/- {sd[0]:.6f}  "
+              f"{mean[1]:.6f} +/- {sd[1]:.6f}")
+
+
+def print_weights(scope, plan):
+    labels = ("Global", "1-10", "11-30", "31-100")
+    for label, weights in zip(labels, [plan["Global"], *plan["Segmented"]]):
+        active = {n: float(w) for n, w in zip(TRACE_NAMES + TREE_NAMES, weights) if w}
+        print(scope, label, active, flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root_path", default="./dataset")
+    parser.add_argument("--dataset", choices=DATASETS, default="CALB")
+    parser.add_argument("--ensemble", action="store_true", help="Also fit both validation blends")
+    args = parser.parse_args()
+    names = TRACE_NAMES + TREE_NAMES if args.ensemble else TRACE_NAMES
+    tuning = (2021,) if args.dataset == "MIX_large" else SEEDS
+    splits = {s: load_split(args.root_path, args.dataset, s) for s in tuning}
+    weights = {}
+    if args.ensemble:
+        validation = {s: forecast(splits[s], "val", s, True) for s in tuning}
+        shared = fit_blends(validation.values())
+        weights["shared"] = dict.fromkeys(SEEDS, shared)
+        if len(tuning) > 1:
+            # A validation cell in one split can be a test cell in another.
+            weights["local"] = {s: fit_blends([validation[s]]) for s in tuning}
+        print("Validation: seed, model, prefixes, MAPE, 15%-Acc")
+        summarize(validation, names, weights)
+        print_weights("shared all", shared)
+        for seed, plan in weights.get("local", {}).items():
+            print_weights(f"local {seed}", plan)
+
+    # MIX_large uses one split across all seeds. Only the forests are stochastic.
+    test = {s: forecast(splits.get(s, splits[2021]), "test", s, args.ensemble) for s in SEEDS}
+    print("Test: seed, model, prefixes, MAPE, 15%-Acc")
+    summarize(test, names, weights)
+
+
+if __name__ == "__main__":
+    main()
