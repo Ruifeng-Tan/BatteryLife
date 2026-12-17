@@ -62,13 +62,22 @@ over seeds 42, 2021 and 2024. The following test means use [processed v12](https
 The [capacity processing](Version10_Update_Details.md) and [CALB life labels](Version11_Update_Details.md)
 changed after the original benchmark.
 
-| Model | CALB MAPE / 15%-Acc | Zn-ion MAPE / 15%-Acc | Na-ion MAPE / 15%-Acc |
-| --- | --- | --- | --- |
-| Trace-Kernel | 0.1220 / 0.6920 | 0.7865 / 0.1911 | 0.2774 / 0.3833 |
-| Global-shared | 0.1320 / 0.7142 | 0.3074 / 0.4799 | 0.2887 / 0.2440 |
-| Segmented-shared | 0.1111 / 0.7074 | 0.3156 / 0.4802 | 0.2841 / 0.2833 |
-| Global-local | 0.1387 / 0.6926 | 0.3408 / 0.4575 | 0.2650 / 0.2607 |
-| Segmented-local | 0.1324 / 0.6994 | 0.3452 / 0.4399 | 0.2625 / 0.3200 |
+| Model | Li-ion | CALB | Zn-ion | Na-ion |
+| --- | --- | --- | --- | --- |
+| Trace-Kernel | 0.2053 / 0.5212 | 0.1220 / 0.6920 | 0.7865 / 0.1911 | 0.2774 / 0.3833 |
+| Global-shared | 0.1560 / 0.6631 | 0.1320 / 0.7142 | 0.3074 / 0.4799 | 0.2887 / 0.2440 |
+| Segmented-shared | 0.1561 / 0.6618 | 0.1111 / 0.7074 | 0.3156 / 0.4802 | 0.2841 / 0.2833 |
+| Global-local | — | 0.1387 / 0.6926 | 0.3408 / 0.4575 | 0.2650 / 0.2607 |
+| Segmented-local | — | 0.1324 / 0.6994 | 0.3452 / 0.4399 | 0.2625 / 0.3200 |
+
+Entries are MAPE / 15%-Acc. Li-ion has a single split, so the script prints only
+the shared rows. Run `sh train_eval_scripts/TraceKernel.sh MIX_large` with the full
+Li-ion data to evaluate 503 training cells, 162 validation cells and 158 test cells.
+Each test cell contributes 100 prefixes.
+
+On Li-ion, the global blend used 72% LogET and 28% WeightedMedianET. The segmented
+blend also used trace matching through cycle 30. Its validation MAPE was 0.22087
+versus 0.22093 for Global. On test, the order reversed by about 0.0001 MAPE.
 
 For example, the shared global weights on CALB were 76% ExtraTrees, 17% MedianET and
 7% Current. The segmented ensemble reduced MAPE on CALB but also lowered 15%-Acc.
