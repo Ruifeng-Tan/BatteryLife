@@ -1,3 +1,5 @@
+import contextlib
+import io
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -5,7 +7,7 @@ from unittest.mock import patch
 import numpy as np
 
 from data_provider.data_loader import Dataset_original
-from evaluate_trace import metrics, unpack
+from evaluate_trace import main, metrics, unpack
 
 
 class LoaderTests(unittest.TestCase):
@@ -21,10 +23,14 @@ class LoaderTests(unittest.TestCase):
             total_curve_attn_masks=[*masks[:2], *masks],
             total_charge_discharge_curves=[curves[0]] * 2 + [curves[1]] * 3,
             unique_labels=[123, 456],
+            raw_labels=[123, 123, 456, 456, 456],
         )
         x, y, lengths = unpack(data)
         np.testing.assert_array_equal(x, curves)
         np.testing.assert_array_equal(np.repeat(y, lengths), [123, 123, 456, 456, 456])
+        with patch.object(data, "unique_labels", [456, 123]):
+            with self.assertRaisesRegex(ValueError, "Prefix labels"):
+                unpack(data)
         data.total_curve_attn_masks[-1] = masks[1]
         with self.assertRaises(ValueError):
             unpack(data)
@@ -33,6 +39,31 @@ class LoaderTests(unittest.TestCase):
         mape, accuracy = metrics(np.array([85, 115, 116]), np.array([100, 100, 100]))
         self.assertAlmostEqual(mape, 0.46 / 3)
         self.assertAlmostEqual(accuracy, 2 / 3)
+
+    def test_fixed_split_weights_are_frozen_before_test(self):
+        def run(test_life):
+            events = []
+
+            def forecast(split, part, seed, ensemble):
+                events.append((part, seed))
+                predictions = np.tile(np.arange(100, 1000, 100), (3, 1))
+                life = 150 if part == "val" else test_life
+                return predictions, np.full(3, life), np.array([1, 11, 31])
+
+            with patch("sys.argv", ["evaluate_trace.py", "--dataset", "MIX_large", "--ensemble"]), \
+                    patch("evaluate_trace.load_split") as load, \
+                    patch("evaluate_trace.forecast", side_effect=forecast), \
+                    contextlib.redirect_stdout(io.StringIO()) as log:
+                main()
+            load.assert_called_once_with("./dataset", "MIX_large", 2021)
+            self.assertEqual(events, [("val", 2021), ("test", 42), ("test", 2021), ("test", 2024)])
+            return log.getvalue().split("Test: seed")
+
+        before, after = run(220)
+        changed_before, changed_after = run(600)
+        self.assertIn("shared all Global", before)
+        self.assertEqual(before, changed_before)
+        self.assertNotEqual(after, changed_after)
 
 
 if __name__ == "__main__":

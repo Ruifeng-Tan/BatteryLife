@@ -26,6 +26,8 @@ def unpack(dataset):
     for start, n in zip(starts, lengths):
         if not np.array_equal(masks[start:start+n], expected[:n]):
             raise ValueError("Expected consecutive prefixes starting at cycle one")
+    if not np.array_equal(np.repeat(life, lengths), dataset.raw_labels):
+        raise ValueError("Prefix labels do not match the corresponding cell lifetimes")
     curves = np.stack([dataset.total_charge_discharge_curves[i] for i in starts])
     return curves.astype(np.float32), life, lengths
 

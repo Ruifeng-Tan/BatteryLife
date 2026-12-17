@@ -1,7 +1,14 @@
 # TraceKernel and validation ensembles
 
-Run from the BatteryLife root after the [usual installation and data setup](../README.md#quick-start).
-The default command runs on CPU. It uses the original loader, split lists and life labels.
+TraceKernel predicts total cycle life from the first k processed cycles of a cell.
+The evaluation runs on CPU and uses BatteryLife's loader, split lists and life labels.
+
+## Try it on CALB
+
+After [installation](../README.md#quick-start), download just `CALB.zip` and
+`Life labels.zip` from [processed v12](https://zenodo.org/records/21149533).
+Extract them under `dataset/` alongside the existing `seen_unseen_labels/` directory.
+Run either command from the repository root.
 
 ```sh
 python evaluate_trace.py --dataset CALB
@@ -9,13 +16,16 @@ sh ./train_eval_scripts/TraceKernel.sh CALB
 ```
 
 The first command evaluates the trace models. The second also fits the forests and ensembles.
+For seeds 42, 2021 and 2024, the CALB test sets contain 497, 497 and 496 prefixes.
+The mean test scores for Trace-Kernel should be 0.122038 MAPE and 0.691973 15%-Acc.
+
 You can replace `CALB` with `NAion`, `ZN-coin` or `MIX_large`. For data outside
 `./dataset`, pass the dataset root as the second shell argument. It should contain the
 processed cell folders, `Life labels` and the repository's `seen_unseen_labels` directory.
 
 ## Models
 
-Each prediction estimates total lifetime in cycles. At cycle k, Trace-Kernel compares the first
+At cycle k, Trace-Kernel compares the first
 k voltage, current and capacity curves with equally long training histories. It averages
 training lifetimes with weights proportional to `exp(-distance / bandwidth)`. Distance is
 the sum of squared differences divided by k. Bandwidth is 0.65 times the nearest distance,
@@ -43,7 +53,10 @@ on seed 2021 and reuses them for all three seeds.
 
 ## Evaluation
 
-Each observed prefix counts once. The loader can emit 99 prefixes for a CALB cell.
+Each observed prefix counts once. The loader keeps labelled cells whose lifetime exceeds
+100 cycles. A CALB cell may have only 99 observed prefixes. The models use only the first
+k processed cycles for a prediction at k. This check covers the model inputs and does
+not establish how the original raw data were curated.
 MAPE and 15%-Acc are fractions. The report gives the mean and population standard deviation
 over seeds 42, 2021 and 2024. The following test means use [processed v12](https://zenodo.org/records/21149533).
 The [capacity processing](Version10_Update_Details.md) and [CALB life labels](Version11_Update_Details.md)
