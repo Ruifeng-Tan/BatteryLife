@@ -44,7 +44,7 @@ class LoaderTests(unittest.TestCase):
         def run(test_life):
             events = []
 
-            def forecast(split, part, seed, ensemble):
+            def forecast(split, part, seed, ensemble, checkpoints):
                 events.append((part, seed))
                 predictions = np.tile(np.arange(100, 1000, 100), (3, 1))
                 life = 150 if part == "val" else test_life

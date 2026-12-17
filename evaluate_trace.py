@@ -45,7 +45,7 @@ def load_split(root, name, seed):
                                     life_class_scaler=train.return_life_class_scaler())
 
 
-def forecast(split, part, seed, ensemble):
+def forecast(split, part, seed, ensemble, checkpoints=None):
     args, (train, labels, lengths), scalers = split
     query, truth, observed = unpack(Dataset_original(args, flag=part, **scalers))
     pred = trace_predictions(train, labels, lengths, query)
@@ -54,7 +54,14 @@ def forecast(split, part, seed, ensemble):
         pred = np.concatenate([pred, trees], axis=2)
     k = np.broadcast_to(np.arange(1, query.shape[1] + 1), query.shape[:2])
     keep = k <= observed[:, None]
-    return pred[keep], np.repeat(truth, observed), k[keep]
+    columns = [pred[keep]]
+    if checkpoints:
+        from models.TraceCP import cp_predictions, load_model
+
+        for name, folder in checkpoints.items():
+            net = load_model(folder.replace("{seed}", str(seed)), name, args.dataset, seed)
+            columns.append(cp_predictions(net, query, observed, labels))
+    return np.column_stack(columns), np.repeat(truth, observed), k[keep]
 
 
 def metrics(pred, truth):
@@ -73,16 +80,18 @@ def summarize(blocks, names, weights):
             score = metrics(values, truth)
             print(f"{seed} {model:18s} {len(k):6d}  {score[0]:.6f}  {score[1]:.6f}")
             scores.setdefault(model, []).append(score)
+    if len(blocks) == 1:
+        return
     for model, values in scores.items():
         mean, sd = np.mean(values, axis=0), np.std(values, axis=0)
         print(f"Mean {model:18s}  {mean[0]:.6f} +/- {sd[0]:.6f}  "
               f"{mean[1]:.6f} +/- {sd[1]:.6f}")
 
 
-def print_weights(scope, plan):
+def print_weights(scope, plan, names):
     labels = ("Global", "1-10", "11-30", "31-100")
     for label, weights in zip(labels, [plan["Global"], *plan["Segmented"]]):
-        active = {n: float(w) for n, w in zip(TRACE_NAMES + TREE_NAMES, weights) if w}
+        active = {n: float(w) for n, w in zip(names, weights) if w}
         print(scope, label, active, flush=True)
 
 
@@ -91,26 +100,47 @@ def main():
     parser.add_argument("--root_path", default="./dataset")
     parser.add_argument("--dataset", choices=DATASETS, default="CALB")
     parser.add_argument("--ensemble", action="store_true", help="Also fit both validation blends")
+    parser.add_argument("--seed", type=int, choices=SEEDS, help="Fit and evaluate only this seed")
+    parser.add_argument("--cpmlp", help="CPMLP checkpoint directory, use {seed} for multiple runs")
+    parser.add_argument("--cptransformer", help="CPTransformer checkpoint directory, same convention")
     args = parser.parse_args()
+    seeds = (args.seed,) if args.seed else SEEDS
+    paths = {"CPMLP": args.cpmlp, "CPTransformer": args.cptransformer}
+    checkpoints = {name: path for name, path in paths.items() if path}
+    if checkpoints and not args.ensemble:
+        parser.error("Use --ensemble when adding CP checkpoints")
+    if not args.seed and any("{seed}" not in path for path in checkpoints.values()):
+        parser.error("Provide --seed or include {seed} in each checkpoint directory")
+    if checkpoints:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.set_float32_matmul_precision("high")
     names = TRACE_NAMES + TREE_NAMES if args.ensemble else TRACE_NAMES
-    tuning = (2021,) if args.dataset == "MIX_large" else SEEDS
+    names += tuple(checkpoints)
+    tuning = (2021,) if args.dataset == "MIX_large" and not args.seed else seeds
     splits = {s: load_split(args.root_path, args.dataset, s) for s in tuning}
+
+    def predict(part, seed):
+        split = splits[seed] if seed in splits else splits[2021]
+        return forecast(split, part, seed, args.ensemble, checkpoints)
+
     weights = {}
     if args.ensemble:
-        validation = {s: forecast(splits[s], "val", s, True) for s in tuning}
-        shared = fit_blends(validation.values())
-        weights["shared"] = dict.fromkeys(SEEDS, shared)
+        validation = {s: predict("val", s) for s in tuning}
+        if len(tuning) == 1 or not checkpoints:
+            weights["shared"] = dict.fromkeys(seeds, fit_blends(validation.values()))
         if len(tuning) > 1:
             # A validation cell in one split can be a test cell in another.
             weights["local"] = {s: fit_blends([validation[s]]) for s in tuning}
         print("Validation: seed, model, prefixes, MAPE, 15%-Acc")
         summarize(validation, names, weights)
-        print_weights("shared all", shared)
+        if "shared" in weights:
+            print_weights("shared all", weights["shared"][seeds[0]], names)
         for seed, plan in weights.get("local", {}).items():
-            print_weights(f"local {seed}", plan)
+            print_weights(f"local {seed}", plan, names)
 
-    # MIX_large uses one split across all seeds. Only the forests are stochastic.
-    test = {s: forecast(splits.get(s, splits[2021]), "test", s, args.ensemble) for s in SEEDS}
+    test = {s: predict("test", s) for s in seeds}
     print("Test: seed, model, prefixes, MAPE, 15%-Acc")
     summarize(test, names, weights)
 

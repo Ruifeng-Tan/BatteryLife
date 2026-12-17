@@ -1,7 +1,7 @@
 # TraceKernel and validation ensembles
 
 TraceKernel predicts total cycle life from the first k processed cycles of a cell.
-The evaluation runs on CPU and uses BatteryLife's loader, split lists and life labels.
+The default evaluation runs on CPU and uses BatteryLife's loader, split lists and life labels.
 
 ## Try it on CALB
 
@@ -83,6 +83,58 @@ For example, the shared global weights on CALB were 76% ExtraTrees, 17% MedianET
 7% Current. The segmented ensemble reduced MAPE on CALB but also lowered 15%-Acc.
 These estimates apply to the benchmark's eligible cells. Trace-Kernel cannot extrapolate
 beyond the range of its training lifetimes.
+
+## Optional CP checkpoints
+
+If you already [trained](Model_training.md) CPMLP or CPTransformer, you can add either
+or both to the same validation search. Each directory must contain `args.json` and
+`model.safetensors` from the corresponding run. Use the same processed data release
+and split for training and evaluation. The runner checks the model, split name, seed
+and input dimensions. The checkpoint metadata does not identify the data release.
+
+```sh
+python evaluate_trace.py --dataset MIX_large --ensemble --seed 42 \
+  --cpmlp checkpoints/CPMLP_42 --cptransformer checkpoints/CPTransformer_42
+python evaluate_trace.py --dataset MIX_large --ensemble --cpmlp 'checkpoints/CPMLP_{seed}'
+```
+
+Replace the example paths with your run directories. The first command fits and scores
+seed 42 only. Omit both checkpoint flags to obtain the matched CPU control. The second
+uses a different CPMLP checkpoint for each seed and fits weights once on validation
+with seed 2021. On datasets with multiple splits the CP blends always use local weights.
+Inference zeroes all cycles after k, rescales outputs with training-cell EOL statistics
+and uses CUDA with TF32 when available. Model training and weights are separate.
+
+### Li-ion v12 results with checkpoints
+
+These are local reruns with the [listed hyperparameters](Selected_hyperparameters.md).
+The networks used a single GPU with the two-device batch size, Adam and MSE on
+standardized EOL. I selected checkpoints and blend weights by validation MAPE.
+Each row below uses the segmented blend. Test columns show MAPE / 15%-Acc.
+
+| Candidate pool | Validation MAPE, seed 42 | Test, seed 42 | Test, three-seed mean¹ |
+| --- | ---: | --- | --- |
+| CPU | 0.22095 | 0.15655 / 0.67519 | 0.15614 / 0.66177 |
+| CPU + CPMLP | 0.21744 | 0.15494 / 0.68392 | 0.15478 / 0.67724 |
+| CPU + CPTransformer | 0.22020 | 0.15511 / 0.67975 | — |
+| CPU + both | 0.21720 | 0.15461 / 0.68165 | — |
+
+¹ The three-seed column uses weights fitted on seed 2021, while the seed-42 columns
+use weights fitted on seed 42. CPTransformer was available only for seed 42.
+
+| Observed cycles | Voltage | LogET | WeightedMedianET | CPMLP | CPTransformer |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1–10 | 4% | 30% | 40% | 4% | 22% |
+| 11–30 | 0% | 40% | 31% | 21% | 8% |
+| 31–100 | 0% | 53% | 20% | 27% | 0% |
+
+With both checkpoints the seed-42 MAPE difference from the matched CPU control
+was −0.00195 (95% paired interval −0.00693 to +0.00298, 10,000 resamples of 158
+test cells). The test cells had been evaluated in earlier experiments. This is
+an exploratory comparison. On CALB, Na-ion and Zn-ion adding both candidates
+did not improve both test metrics together.
+
+## Tests
 
 ```sh
 python -m unittest discover -s tests
