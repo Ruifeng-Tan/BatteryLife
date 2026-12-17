@@ -131,6 +131,12 @@ After that, just feel free to run any benchmark method. For example:
 sh ./train_eval_scripts/CPTransformer.sh
 ```
 
+You can also run [TraceKernel and its ensembles](./assets/TraceKernel.md) on CALB using a CPU.
+
+```sh
+sh ./train_eval_scripts/TraceKernel.sh CALB
+```
+
 ### Evaluate the model
 
 If you want to evaluate a model in detail. We have provided the evaluation script. You can use it as follows:
