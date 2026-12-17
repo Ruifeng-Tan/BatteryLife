@@ -25,8 +25,8 @@ processed cell folders, `Life labels` and the repository's `seen_unseen_labels` 
 
 ## Models
 
-At cycle k, Trace-Kernel compares the first
-k voltage, current and capacity curves with equally long training histories. It averages
+At cycle k, Trace-Kernel compares the first k voltage, current and capacity
+curves with equally long training histories. It averages
 training lifetimes with weights proportional to `exp(-distance / bandwidth)`. Distance is
 the sum of squared differences divided by k. Bandwidth is 0.65 times the nearest distance,
 with a floor of 1e-10. Trace-Nearest uses 0.03. Three controls use one channel each.
@@ -44,12 +44,16 @@ Start with the model with the lowest validation MAPE. At each step transfer inte
 points between two models to reduce MAPE. Stop when no transfer improves the score.
 Each mixture has at most five nonzero weights.
 
-The script prints the weights before evaluating the test sets. Following the
-[training tutorial](Model_training.md), **shared** weights minimize the mean validation
-MAPE across the three splits for CALB, Na-ion and Zn-ion. A cell can occur in validation
-in one split and in test in another. **Local** weights use only the validation cells of
-the corresponding split. For MIX_large the split is fixed, so the script fits weights
-on seed 2021 and reuses them for all three seeds.
+The script prints the weights before evaluating the test sets.
+
+- CALB, Na-ion and Zn-ion change the split with each seed. The script fits
+  weights separately on each split's validation cells. Pooling validation labels
+  would expose test cells from other splits. On v12 this affects 3 of 11 distinct
+  test cells for CALB, 3 of 10 for Na-ion and 15 of 49 for Zn-ion.
+- Li-ion (`MIX_large`) uses the same split for all three seeds. Following the
+  [training tutorial](Model_training.md), weights are fitted on validation with
+  seed 2021 and reused across seeds. With `--seed`, fitting and evaluation both
+  use that seed.
 
 ## Evaluation
 
@@ -65,13 +69,11 @@ changed after the original benchmark.
 | Model | Li-ion | CALB | Zn-ion | Na-ion |
 | --- | --- | --- | --- | --- |
 | Trace-Kernel | 0.2053 / 0.5212 | 0.1220 / 0.6920 | 0.7865 / 0.1911 | 0.2774 / 0.3833 |
-| Global-shared | 0.1560 / 0.6631 | 0.1320 / 0.7142 | 0.3074 / 0.4799 | 0.2887 / 0.2440 |
-| Segmented-shared | 0.1561 / 0.6618 | 0.1111 / 0.7074 | 0.3156 / 0.4802 | 0.2841 / 0.2833 |
-| Global-local | — | 0.1387 / 0.6926 | 0.3408 / 0.4575 | 0.2650 / 0.2607 |
-| Segmented-local | — | 0.1324 / 0.6994 | 0.3452 / 0.4399 | 0.2625 / 0.3200 |
+| Global | 0.1560 / 0.6631 | 0.1387 / 0.6926 | 0.3408 / 0.4575 | 0.2650 / 0.2607 |
+| Segmented | 0.1561 / 0.6618 | 0.1324 / 0.6994 | 0.3452 / 0.4399 | 0.2625 / 0.3200 |
 
-Entries are MAPE / 15%-Acc. Li-ion has a single split, so the script prints only
-the shared rows. Run `sh train_eval_scripts/TraceKernel.sh MIX_large` with the full
+Entries are MAPE / 15%-Acc. Each split has five test cells for CALB and Na-ion
+and 19 or 20 for Zn-ion. Run `sh train_eval_scripts/TraceKernel.sh MIX_large` with the full
 Li-ion data to evaluate 503 training cells, 162 validation cells and 158 test cells.
 Each test cell contributes 100 prefixes.
 
@@ -79,8 +81,8 @@ On Li-ion, the global blend used 72% LogET and 28% WeightedMedianET. The segment
 blend also used trace matching through cycle 30. Its validation MAPE was 0.22087
 versus 0.22093 for Global. On test, the order reversed by about 0.0001 MAPE.
 
-For example, the shared global weights on CALB were 76% ExtraTrees, 17% MedianET and
-7% Current. The segmented ensemble reduced MAPE on CALB but also lowered 15%-Acc.
+On CALB, Trace-Kernel had lower MAPE than either ensemble. Segmented had the
+highest 15%-Acc of the three methods shown.
 These estimates apply to the benchmark's eligible cells. Trace-Kernel cannot extrapolate
 beyond the range of its training lifetimes.
 
@@ -98,8 +100,9 @@ python evaluate_trace.py --dataset MIX_large --ensemble --seed 42 \
 python evaluate_trace.py --dataset MIX_large --ensemble --cpmlp 'checkpoints/CPMLP_{seed}'
 ```
 
-Replace the example paths with your run directories. The first command fits and scores
-seed 42 only. Omit both checkpoint flags to obtain the matched CPU control. The second
+Replace the example paths with your own run directories. No checkpoints are bundled.
+The first command fits and scores seed 42 only. Omit both checkpoint flags to
+obtain the matched CPU control. The second
 uses a different CPMLP checkpoint for each seed and fits weights once on validation
 with seed 2021. On datasets with multiple splits the CP blends always use local weights.
 Inference zeroes all cycles after k, rescales outputs with training-cell EOL statistics
@@ -110,6 +113,7 @@ and uses CUDA with TF32 when available. Model training and weights are separate.
 These are local reruns with the [listed hyperparameters](Selected_hyperparameters.md).
 The networks used a single GPU with the two-device batch size, Adam and MSE on
 standardized EOL. I selected checkpoints and blend weights by validation MAPE.
+The runs used PyTorch 2.11.0+cu128. The repository pins PyTorch 2.4.1.
 Each row below uses the segmented blend. Test columns show MAPE / 15%-Acc.
 
 | Candidate pool | Validation MAPE, seed 42 | Test, seed 42 | Test, three-seed mean¹ |

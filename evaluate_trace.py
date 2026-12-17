@@ -1,6 +1,7 @@
 """Evaluate the trace baselines with BatteryLife's processed data and splits."""
 
 import argparse
+from functools import lru_cache
 from types import SimpleNamespace
 
 import numpy as np
@@ -17,6 +18,8 @@ DATASETS = ("CALB", "NAion", "ZN-coin", "MIX_large")
 def unpack(dataset):
     """Keep a single copy of each curve and check the loader's actual prefix masks."""
     masks = np.asarray(dataset.total_curve_attn_masks)
+    if masks.ndim != 2 or not masks.size:
+        raise ValueError("Expected a nonempty prefix mask matrix")
     starts = np.flatnonzero(masks.sum(axis=1) == 1)
     lengths = np.diff(np.append(starts, len(masks)))
     life = np.asarray(dataset.unique_labels, dtype=float)
@@ -28,8 +31,10 @@ def unpack(dataset):
             raise ValueError("Expected consecutive prefixes starting at cycle one")
     if not np.array_equal(np.repeat(life, lengths), dataset.raw_labels):
         raise ValueError("Prefix labels do not match the corresponding cell lifetimes")
-    curves = np.stack([dataset.total_charge_discharge_curves[i] for i in starts])
-    return curves.astype(np.float32), life, lengths
+    curves = np.asarray([dataset.total_charge_discharge_curves[i] for i in starts], dtype=np.float32)
+    if not np.isfinite(curves).all() or not np.isfinite(life).all() or (life <= 0).any():
+        raise ValueError("Expected finite curves and positive finite lifetimes")
+    return curves, life, lengths
 
 
 def load_split(root, name, seed):
@@ -41,14 +46,22 @@ def load_split(root, name, seed):
     files = train.train_files + train.val_files + train.test_files
     if len(set(files)) != len(files):
         raise ValueError(f"Duplicated cell ID in {dataset}")
-    return args, unpack(train), dict(label_scaler=train.return_label_scaler(),
-                                    life_class_scaler=train.return_life_class_scaler())
+    reference = unpack(train)
+    scalers = dict(label_scaler=train.return_label_scaler(),
+                   life_class_scaler=train.return_life_class_scaler())
+
+    # MIX_large uses the same cells and deterministic traces for every forest seed.
+    @lru_cache(maxsize=1)
+    def load_query(part):
+        x, y, lengths = unpack(Dataset_original(args, flag=part, **scalers))
+        return x, y, lengths, trace_predictions(*reference, x)
+
+    return dataset, reference, load_query
 
 
 def forecast(split, part, seed, ensemble, checkpoints=None):
-    args, (train, labels, lengths), scalers = split
-    query, truth, observed = unpack(Dataset_original(args, flag=part, **scalers))
-    pred = trace_predictions(train, labels, lengths, query)
+    dataset, (train, labels, lengths), load_query = split
+    query, truth, observed, pred = load_query(part)
     if ensemble:
         trees = tree_predictions(train, labels, lengths, query, seed)
         pred = np.concatenate([pred, trees], axis=2)
@@ -59,7 +72,7 @@ def forecast(split, part, seed, ensemble, checkpoints=None):
         from models.TraceCP import cp_predictions, load_model
 
         for name, folder in checkpoints.items():
-            net = load_model(folder.replace("{seed}", str(seed)), name, args.dataset, seed)
+            net = load_model(folder.replace("{seed}", str(seed)), name, dataset, seed)
             columns.append(cp_predictions(net, query, observed, labels))
     return np.column_stack(columns), np.repeat(truth, observed), k[keep]
 
@@ -73,9 +86,8 @@ def summarize(blocks, names, weights):
     scores = {}
     for seed, (pred, truth, k) in blocks.items():
         methods = dict(zip(names, pred.T))
-        for scope, plans in weights.items():
-            blends = apply_blends(pred, k, plans[seed])
-            methods.update({f"{name}-{scope}": value for name, value in blends.items()})
+        if weights:
+            methods.update(apply_blends(pred, k, weights[seed]))
         for model, values in methods.items():
             score = metrics(values, truth)
             print(f"{seed} {model:18s} {len(k):6d}  {score[0]:.6f}  {score[1]:.6f}")
@@ -88,11 +100,11 @@ def summarize(blocks, names, weights):
               f"{mean[1]:.6f} +/- {sd[1]:.6f}")
 
 
-def print_weights(scope, plan, names):
+def print_weights(seed, plan, names):
     labels = ("Global", "1-10", "11-30", "31-100")
     for label, weights in zip(labels, [plan["Global"], *plan["Segmented"]]):
         active = {n: float(w) for n, w in zip(names, weights) if w}
-        print(scope, label, active, flush=True)
+        print("Validation weights", seed, label, active, flush=True)
 
 
 def main():
@@ -118,27 +130,25 @@ def main():
             torch.set_float32_matmul_precision("high")
     names = TRACE_NAMES + TREE_NAMES if args.ensemble else TRACE_NAMES
     names += tuple(checkpoints)
-    tuning = (2021,) if args.dataset == "MIX_large" and not args.seed else seeds
+    fixed_split = args.dataset == "MIX_large" and not args.seed
+    tuning = (2021,) if fixed_split else seeds
     splits = {s: load_split(args.root_path, args.dataset, s) for s in tuning}
 
     def predict(part, seed):
-        split = splits[seed] if seed in splits else splits[2021]
+        split = splits[2021 if fixed_split else seed]
         return forecast(split, part, seed, args.ensemble, checkpoints)
 
     weights = {}
     if args.ensemble:
         validation = {s: predict("val", s) for s in tuning}
-        if len(tuning) == 1 or not checkpoints:
-            weights["shared"] = dict.fromkeys(seeds, fit_blends(validation.values()))
-        if len(tuning) > 1:
-            # A validation cell in one split can be a test cell in another.
-            weights["local"] = {s: fit_blends([validation[s]]) for s in tuning}
+        # A validation cell in one split can be a test cell in another.
+        weights = {s: fit_blends([validation[s]]) for s in tuning}
         print("Validation: seed, model, prefixes, MAPE, 15%-Acc")
         summarize(validation, names, weights)
-        if "shared" in weights:
-            print_weights("shared all", weights["shared"][seeds[0]], names)
-        for seed, plan in weights.get("local", {}).items():
-            print_weights(f"local {seed}", plan, names)
+        for seed, plan in weights.items():
+            print_weights(seed, plan, names)
+        if fixed_split:
+            weights = dict.fromkeys(seeds, weights[2021])
 
     test = {s: predict("test", s) for s in seeds}
     print("Test: seed, model, prefixes, MAPE, 15%-Acc")

@@ -7,7 +7,7 @@ from unittest.mock import patch
 import numpy as np
 
 from data_provider.data_loader import Dataset_original
-from evaluate_trace import main, metrics, unpack
+from evaluate_trace import forecast, load_split, main, metrics, unpack
 
 
 class LoaderTests(unittest.TestCase):
@@ -40,6 +40,57 @@ class LoaderTests(unittest.TestCase):
         self.assertAlmostEqual(mape, 0.46 / 3)
         self.assertAlmostEqual(accuracy, 2 / 3)
 
+    def test_bad_loader_inputs_cannot_produce_a_score(self):
+        data = SimpleNamespace(total_curve_attn_masks=[])
+        with self.assertRaisesRegex(ValueError, "nonempty"):
+            unpack(data)
+        data.total_curve_attn_masks = [[1]]
+        data.unique_labels = data.raw_labels = [200]
+        data.total_charge_discharge_curves = [np.full((1, 3, 20), np.inf)]
+        with self.assertRaisesRegex(ValueError, "finite curves"):
+            unpack(data)
+
+    def test_each_rotating_split_uses_its_own_validation_labels(self):
+        def forecast(split, part, seed, ensemble, checkpoints):
+            y = {42: 100, 2021: 200, 2024: 300}[seed]
+            return np.arange(100, 1000, 100)[None, :], np.array([y]), np.array([1])
+
+        with patch("sys.argv", ["evaluate_trace.py", "--dataset", "CALB", "--ensemble"]), \
+                patch("evaluate_trace.load_split"), \
+                patch("evaluate_trace.forecast", side_effect=forecast), \
+                contextlib.redirect_stdout(io.StringIO()) as log:
+            main()
+        before, after = log.getvalue().split("Test: seed")
+        for seed, model in [(42, "Trace-Kernel"), (2021, "Trace-Nearest"), (2024, "Voltage")]:
+            self.assertIn(f"Validation weights {seed} Global {{'{model}': 1.0}}", before)
+        blends = [line.split() for line in after.splitlines()
+                  if line.startswith(("42 ", "2021 ", "2024 ")) and "Global" in line]
+        self.assertEqual(len(blends), 3)
+        self.assertTrue(all(row[-2:] == ["0.000000", "1.000000"] for row in blends))
+
+    def test_reuse_queries_only_within_the_same_partition(self):
+        labels = {"train": 300, "val": 200, "test": 400}
+        calls = []
+
+        def dataset(args, flag, **kwargs):
+            calls.append(flag)
+            return SimpleNamespace(
+                train_files=["a"], val_files=["b"], test_files=["c"],
+                return_label_scaler=lambda: None, return_life_class_scaler=lambda: None,
+                total_curve_attn_masks=[[1]],
+                total_charge_discharge_curves=[np.zeros((1, 3, 20))],
+                unique_labels=[labels[flag]], raw_labels=[labels[flag]],
+            )
+
+        with patch("evaluate_trace.Dataset_original", side_effect=dataset):
+            split = load_split(".", "MIX_large", 2021)
+            _, val_y, _ = forecast(split, "val", 2021, False)
+            self.assertEqual(val_y.item(), labels["val"])
+            for seed in (42, 2021, 2024):
+                _, test_y, _ = forecast(split, "test", seed, False)
+                self.assertEqual(test_y.item(), labels["test"])
+        self.assertEqual(calls, ["train", "val", "test"])
+
     def test_fixed_split_weights_are_frozen_before_test(self):
         def run(test_life):
             events = []
@@ -61,7 +112,7 @@ class LoaderTests(unittest.TestCase):
 
         before, after = run(220)
         changed_before, changed_after = run(600)
-        self.assertIn("shared all Global", before)
+        self.assertIn("Validation weights 2021 Global", before)
         self.assertEqual(before, changed_before)
         self.assertNotEqual(after, changed_after)
 
